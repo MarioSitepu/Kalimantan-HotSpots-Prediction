@@ -3,3 +3,8 @@ pandas
 requests
 folium
 streamlit-folium
+numpy
+joblib
+xgboost
+lightgbm
+catboost

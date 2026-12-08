@@ -1,219 +1,416 @@
-import streamlit as st
-import pandas as pd
-import numpy as np
-import requests
-import folium
-from streamlit_folium import st_folium
-from datetime import datetime, timedelta
+"""
+Dashboard Prediksi Hotspot Kalimantan — Streamlit
+===================================================
+Jalankan: streamlit run app.py
+"""
+
 import os
+import tempfile
+import numpy as np
+import pandas as pd
+import requests
+import joblib
+import streamlit as st
+import plotly.express as px
+import plotly.graph_objects as go
+from xgboost import XGBClassifier, XGBRegressor
+from catboost import CatBoostClassifier, CatBoostRegressor
 
-st.set_page_config(page_title="Kalimantan MODIS Hotspot EWS", layout="wide")
-st.title("Sistem Pemantauan & Prediksi Hotspot MODIS — Pulau Kalimantan")
-st.caption("Basis Data: NASA FIRMS MODIS (2020–2025) & Open-Meteo | Metodologi Temporal Lags & Rolling Weather")
+st.set_page_config(page_title="Prediksi Hotspot Kalimantan", layout="wide")
 
-# 1. Load Dataset Siap Latih dari Tim
-@st.cache_data
-def load_dataset():
-    for path in ["data/dataset_kalimantan_ready.csv", "dataset_kalimantan_ready.csv"]:
-        if os.path.exists(path):
-            df = pd.read_csv(path)
-            df["tanggal"] = pd.to_datetime(df["tanggal"])
-            return df
-    return pd.DataFrame()
+# ---------------------------------------------------------------------------
+# KONSTANTA
+# ---------------------------------------------------------------------------
 
-df_hist = load_dataset()
-
-if df_hist.empty:
-    st.error("File `dataset_kalimantan_ready.csv` tidak ditemukan. Letakkan di folder utama atau folder `data/`.")
-    st.stop()
-
-# Koordinat centroid 5 Provinsi Kalimantan (selaras dengan prepare_dataset.py)
-prov_coords = {
-    "Kalimantan Barat": (-0.13, 111.12),
-    "Kalimantan Tengah": (-1.60, 113.42),
-    "Kalimantan Selatan": (-2.99, 115.31),
-    "Kalimantan Timur": (0.45, 116.42),
-    "Kalimantan Utara": (2.89, 116.21),
+PROVINSI_CENTROIDS = {
+    "Kalimantan Barat": (-0.5, 109.5),
+    "Kalimantan Tengah": (-1.8, 113.4),
+    "Kalimantan Selatan": (-3.0, 115.3),
+    "Kalimantan Timur": (0.5, 116.5),
+    "Kalimantan Utara": (3.1, 116.9),
 }
 
-# 2. Load Model XGBoost/LightGBM jika sudah di-upload oleh tim model
-@st.cache_resource
-def load_trained_model():
-    for path in ["models/xgb_kalimantan.json", "xgb_kalimantan.json"]:
-        if os.path.exists(path):
-            import xgboost as xgb
-            m = xgb.XGBRegressor()
-            m.load_model(path)
-            return m, True
-    return None, False
+FEATURE_COLS = [
+    "temp_max", "humidity_mean", "rain_sum", "wind_max",
+    "hotspot_lag_1", "hotspot_lag_2", "hotspot_lag_3", "hotspot_lag_7",
+    "hotspot_roll_mean_7", "rain_roll_sum_7", "rain_roll_sum_14", "rain_roll_sum_30",
+    "cdd", "temp_roll_mean_7", "humidity_roll_mean_7", "ffmc_approx", "dryness_score",
+    "month", "day_of_year", "oni",
+]
+FEATURE_COLS_WITH_CAT = FEATURE_COLS + ["provinsi"]
 
-model, is_model_ready = load_trained_model()
+ONI_FILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "oni.csv")
 
-# --- SIDEBAR FILTER ---
-st.sidebar.header("Kontrol Dashboard")
-pilih_prov = st.sidebar.selectbox("Pilih Provinsi Fokus:", sorted(df_hist["provinsi"].unique().tolist()))
-tahun_list = sorted(df_hist["tanggal"].dt.year.unique().tolist())
-pilih_tahun = st.sidebar.multiselect("Filter Tahun Historis:", tahun_list, default=tahun_list)
 
-if is_model_ready:
-    st.sidebar.success("Model ML Aktif (`xgb_kalimantan.json`)")
-else:
-    st.sidebar.warning("Menunggu File Model: Menampilkan EDA Dataset + Estimasi Baseline")
+# ---------------------------------------------------------------------------
+# LOAD ONI (Oceanic Nino Index)
+# ---------------------------------------------------------------------------
 
-# --- 3 TAB UTAMA ---
-tab1, tab2, tab3 = st.tabs([
-    "1. Peta & Tren Historis (2020–2025)",
-    "2. Eksplorasi Cuaca & Lag",
-    "3. Prediksi 7 Hari Mendatang (Live)"
-])
+@st.cache_data
+def get_latest_oni(oni_path: str, target_date: pd.Timestamp) -> tuple[float, str]:
+    """
+    Membaca oni.csv langsung dari disk dan mengambil nilai ONI untuk bulan
+    target_date (atau nilai terbaru yang tersedia jika bulan berjalan belum ada).
+    Mendukung beberapa format umum oni.csv:
+      - Kolom tanggal ('tanggal'/'date') + 'oni'/'anom'/'value'
+      - Kolom 'year'/'yr' & 'month'/'mon'/'seas' + 'oni'/'anom'
+    """
+    if not os.path.exists(oni_path):
+        raise FileNotFoundError(
+            f"File '{oni_path}' tidak ditemukan. Pastikan oni.csv berada di folder yang sama dengan app.py."
+        )
 
-# ==========================================
-# TAB 1: PETA & STATISTIK HISTORIS
-# ==========================================
-with tab1:
-    df_filtered = df_hist[df_hist["tanggal"].dt.year.isin(pilih_tahun)]
-    
-    # Ringkasan KPI seluruh Kalimantan
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Total Titik Panas (MODIS)", f"{int(df_filtered['hotspot_count'].sum()):,}")
-    c2.metric("Puncak Harian Tertinggi", f"{int(df_filtered['hotspot_count'].max()):,} titik")
-    c3.metric("Rata-rata Suhu Max", f"{df_filtered['temp_max'].mean():.1f} °C")
-    c4.metric("Rata-rata Hujan Harian", f"{df_filtered['rain_sum'].mean():.1f} mm")
+    df_oni = pd.read_csv(oni_path)
+    cols_lower = {c.lower().strip(): c for c in df_oni.columns}
 
-    col_map, col_chart = st.columns([1.2, 1.3])
-    with col_map:
-        st.subheader("Sebaran Total Hotspot per Provinsi")
-        agg_prov = df_filtered.groupby("provinsi")["hotspot_count"].sum().reset_index()
-        
-        m = folium.Map(location=[-0.5, 114.0], zoom_start=5, tiles="OpenStreetMap")
-        max_val = max(agg_prov["hotspot_count"].max(), 1)
-        for _, r in agg_prov.iterrows():
-            lat, lon = prov_coords.get(r["provinsi"], (-0.5, 114.0))
-            ratio = r["hotspot_count"] / max_val
-            color = "red" if ratio >= 0.6 else ("orange" if ratio >= 0.25 else "green")
-            folium.CircleMarker(
-                location=[lat, lon],
-                radius=12 + ratio * 18,
-                color=color,
-                fill=True,
-                fill_opacity=0.75,
-                popup=f"<b>{r['provinsi']}</b><br>Total Hotspot: {int(r['hotspot_count']):,} titik"
-            ).add_to(m)
-        st_folium(m, width=520, height=400)
+    # Cari kolom nilai ONI
+    val_col = None
+    for candidate in ["oni", "anom", "oni_value", "value", "total"]:
+        if candidate in cols_lower:
+            val_col = cols_lower[candidate]
+            break
+    if val_col is None:
+        # Fallback: ambil kolom numerik terakhir
+        num_cols = df_oni.select_dtypes(include=[np.number]).columns.tolist()
+        if not num_cols:
+            raise ValueError("Tidak ditemukan kolom numerik nilai ONI di oni.csv.")
+        val_col = num_cols[-1]
 
-    with col_chart:
-        st.subheader(f"Pola Musiman Bulanan — {pilih_prov}")
-        df_prov_yr = df_filtered[df_filtered["provinsi"] == pilih_prov]
-        monthly = df_prov_yr.groupby("month")["hotspot_count"].mean()
-        st.bar_chart(monthly)
-        st.caption("Rata-rata jumlah titik panas harian per bulan (1 = Januari, 12 = Desember). Puncak kemarau umumnya terlihat pada bulan Agustus–Oktober.")
+    df_oni[val_col] = pd.to_numeric(df_oni[val_col], errors="coerce")
+    df_oni = df_oni.dropna(subset=[val_col]).copy()
 
-# ==========================================
-# TAB 2: EKSPLORASI DATA (EDA)
-# ==========================================
-with tab2:
-    st.subheader(f"Sampel & Statistik Dataset Siap Latih ({pilih_prov})")
-    df_p = df_hist[df_hist["provinsi"] == pilih_prov].sort_values("tanggal", ascending=False)
-    
-    col_eda1, col_eda2 = st.columns(2)
-    with col_eda1:
-        st.write("**Tren Historis Hotspot Harian**")
-        st.line_chart(df_p.set_index("tanggal")["hotspot_count"])
-    with col_eda2:
-        st.write("**Akumulasi Curah Hujan 7 Hari (`rain_roll_sum_7`)**")
-        st.line_chart(df_p.set_index("tanggal")["rain_roll_sum_7"])
+    # Kasus 1: ada kolom tanggal
+    date_col = None
+    for candidate in ["tanggal", "date", "time", "period"]:
+        if candidate in cols_lower:
+            date_col = cols_lower[candidate]
+            break
 
-    st.write("**10 Baris Data Terbaru dalam Dataset:**")
-    st.dataframe(df_p.head(10), use_container_width=True, hide_index=True)
+    if date_col is not None:
+        df_oni["_dt"] = pd.to_datetime(df_oni[date_col], errors="coerce")
+        df_oni = df_oni.dropna(subset=["_dt"]).sort_values("_dt")
+        match = df_oni[
+            (df_oni["_dt"].dt.year == target_date.year)
+            & (df_oni["_dt"].dt.month == target_date.month)
+        ]
+        if not match.empty:
+            row = match.iloc[-1]
+            return float(row[val_col]), row["_dt"].strftime("%Y-%m")
+        row = df_oni.iloc[-1]
+        return float(row[val_col]), row["_dt"].strftime("%Y-%m")
 
-# ==========================================
-# TAB 3: PREDIKSI 7 HARI KE DEPAN (OPEN-METEO)
-# ==========================================
-with tab3:
-    st.subheader(f"Prakiraan Jumlah Hotspot 7 Hari ke Depan — {pilih_prov}")
-    lat, lon = prov_coords[pilih_prov]
+    # Kasus 2: ada kolom tahun + bulan (misal Year/YR dan Month/MON)
+    year_col = next((cols_lower[c] for c in ["year", "yr"] if c in cols_lower), None)
+    month_col = next((cols_lower[c] for c in ["month", "mon"] if c in cols_lower), None)
 
-    @st.cache_data(ttl=3600)
-    def get_forecast_weather(lat, lon):
-        url = "https://api.open-meteo.com/v1/forecast"
-        params = {
-            "latitude": lat,
-            "longitude": lon,
-            "daily": "temperature_2m_max,relative_humidity_2m_mean,precipitation_sum,wind_speed_10m_max",
-            "timezone": "Asia/Bangkok", # Menyamakan timezone dengan prepare_dataset.py
-            "past_days": 7,
-            "forecast_days": 7
+    if year_col and month_col:
+        df_oni["_yr"] = pd.to_numeric(df_oni[year_col], errors="coerce")
+        df_oni["_mo"] = pd.to_numeric(df_oni[month_col], errors="coerce")
+        df_oni = df_oni.dropna(subset=["_yr", "_mo"]).sort_values(["_yr", "_mo"])
+        match = df_oni[
+            (df_oni["_yr"] == target_date.year) & (df_oni["_mo"] == target_date.month)
+        ]
+        if not match.empty:
+            row = match.iloc[-1]
+            return float(row[val_col]), f"{int(row['_yr'])}-{int(row['_mo']):02d}"
+        row = df_oni.iloc[-1]
+        return float(row[val_col]), f"{int(row['_yr'])}-{int(row['_mo']):02d}"
+
+    # Kasus 3: fallback ambil baris terakhir
+    return float(df_oni[val_col].iloc[-1]), "baris terakhir"
+
+
+# ---------------------------------------------------------------------------
+# FEATURE ENGINEERING (sama seperti di notebook training)
+# ---------------------------------------------------------------------------
+
+def ffmc_approx(temp, rh, rain, wind, ffmc_prev=85.0):
+    mo = 147.2 * (101.0 - ffmc_prev) / (59.5 + ffmc_prev)
+    if rain > 0.5:
+        rf = rain - 0.5
+        if rf > 0:
+            mo = mo + 42.5 * rf * np.exp(-100.0 / (251.0 - mo)) * (1 - np.exp(-6.93 / rf))
+        mo = min(mo, 250.0)
+    ed = 0.942 * (rh ** 0.679) + 11.0 * np.exp((rh - 100.0) / 10.0) + 0.18 * (21.1 - temp) * (1 - np.exp(-0.115 * rh))
+    ew = 0.618 * (rh ** 0.753) + 10.0 * np.exp((rh - 100.0) / 10.0) + 0.18 * (21.1 - temp) * (1 - np.exp(-0.115 * rh))
+    if mo > ed:
+        ko = 0.424 * (1 - (rh / 100.0) ** 1.7) + 0.0694 * (wind ** 0.5) * (1 - (rh / 100.0) ** 8)
+        kd = ko * 0.581 * np.exp(0.0365 * temp)
+        m = ed + (mo - ed) * (10 ** (-kd))
+    elif mo < ew:
+        k1 = 0.424 * (1 - ((100.0 - rh) / 100.0) ** 1.7) + 0.0694 * (wind ** 0.5) * (1 - ((100.0 - rh) / 100.0) ** 8)
+        kw = k1 * 0.581 * np.exp(0.0365 * temp)
+        m = ew - (ew - mo) * (10 ** (-kw))
+    else:
+        m = mo
+    ffmc = 59.5 * (250.0 - m) / (147.2 + m)
+    return float(np.clip(ffmc, 0, 101))
+
+
+def compute_ffmc_series(temps, rhs, rains, winds):
+    out = []
+    prev = 85.0
+    for t, rh, r, w in zip(temps, rhs, rains, winds):
+        val = ffmc_approx(t, rh, r, w, prev)
+        out.append(val)
+        prev = val
+    return out
+
+
+def add_engineered_features(g: pd.DataFrame) -> pd.DataFrame:
+    """Tambahkan CDD, rolling 14/30, FFMC approx, dryness score ke satu provinsi."""
+    g = g.sort_values("tanggal").copy()
+
+    is_dry = (g["rain_sum"] < 1.0).astype(int)
+    cdd = np.zeros(len(g), dtype=int)
+    streak = 0
+    for i, dry in enumerate(is_dry.values):
+        streak = streak + 1 if dry else 0
+        cdd[i] = streak
+    g["cdd"] = cdd
+
+    g["rain_roll_sum_14"] = g["rain_sum"].rolling(14, min_periods=1).sum()
+    g["rain_roll_sum_30"] = g["rain_sum"].rolling(30, min_periods=1).sum()
+    g["temp_roll_mean_7"] = g["temp_max"].rolling(7, min_periods=1).mean()
+    g["humidity_roll_mean_7"] = g["humidity_mean"].rolling(7, min_periods=1).mean()
+
+    g["ffmc_approx"] = compute_ffmc_series(
+        g["temp_max"].values, g["humidity_mean"].values, g["rain_sum"].values, g["wind_max"].values
+    )
+    g["dryness_score"] = (g["ffmc_approx"] / 100.0) * (1 + np.log1p(g["cdd"]))
+    return g
+
+
+@st.cache_data
+def load_and_prepare_history(file) -> pd.DataFrame:
+    df = pd.read_csv(file, parse_dates=["tanggal"])
+    df = df.sort_values(["provinsi", "tanggal"]).reset_index(drop=True)
+
+    required_engineered = ["cdd", "rain_roll_sum_14", "rain_roll_sum_30",
+                            "temp_roll_mean_7", "humidity_roll_mean_7",
+                            "ffmc_approx", "dryness_score"]
+    if not all(c in df.columns for c in required_engineered):
+        parts = []
+        for prov, g in df.groupby("provinsi"):
+            g = add_engineered_features(g)
+            g["provinsi"] = prov
+            parts.append(g)
+        df = pd.concat(parts, ignore_index=True)
+
+    return df
+
+
+def get_today_forecast(lat, lon):
+    url = "https://api.open-meteo.com/v1/forecast"
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "daily": "temperature_2m_max,relative_humidity_2m_mean,precipitation_sum,wind_speed_10m_max",
+        "timezone": "Asia/Jakarta",
+        "forecast_days": 1,
+    }
+    r = requests.get(url, params=params, timeout=20)
+    r.raise_for_status()
+    d = r.json()["daily"]
+    return {
+        "temp_max": d["temperature_2m_max"][0],
+        "humidity_mean": d["relative_humidity_2m_mean"][0],
+        "rain_sum": d["precipitation_sum"][0],
+        "wind_max": d["wind_speed_10m_max"][0],
+    }
+
+
+def build_today_features(df_history: pd.DataFrame, oni_value: float) -> pd.DataFrame:
+    today = pd.Timestamp.now(tz="Asia/Jakarta").normalize().tz_localize(None)
+    rows = []
+    for provinsi, (lat, lon) in PROVINSI_CENTROIDS.items():
+        g = df_history[df_history["provinsi"] == provinsi].sort_values("tanggal")
+        if g.empty:
+            st.warning(f"Tidak ada histori untuk {provinsi}, dilewati.")
+            continue
+        last = g.iloc[-1]
+        weather_today = get_today_forecast(lat, lon)
+
+        row = {
+            "provinsi": provinsi,
+            "temp_max": weather_today["temp_max"],
+            "humidity_mean": weather_today["humidity_mean"],
+            "rain_sum": weather_today["rain_sum"],
+            "wind_max": weather_today["wind_max"],
+            "hotspot_lag_1": last["hotspot_count"],
+            "hotspot_lag_2": g.iloc[-2]["hotspot_count"] if len(g) >= 2 else 0.0,
+            "hotspot_lag_3": g.iloc[-3]["hotspot_count"] if len(g) >= 3 else 0.0,
+            "hotspot_lag_7": g.iloc[-7]["hotspot_count"] if len(g) >= 7 else 0.0,
+            "hotspot_roll_mean_7": g["hotspot_count"].tail(7).mean(),
+            "rain_roll_sum_7": g["rain_sum"].tail(6).sum() + weather_today["rain_sum"],
+            "rain_roll_sum_14": g["rain_sum"].tail(13).sum() + weather_today["rain_sum"],
+            "rain_roll_sum_30": g["rain_sum"].tail(29).sum() + weather_today["rain_sum"],
+            "temp_roll_mean_7": (g["temp_max"].tail(6).sum() + weather_today["temp_max"]) / 7,
+            "humidity_roll_mean_7": (g["humidity_mean"].tail(6).sum() + weather_today["humidity_mean"]) / 7,
+            "month": today.month,
+            "day_of_year": today.dayofyear,
+            "oni": oni_value,
         }
-        res = requests.get(url, params=params).json()["daily"]
-        return pd.DataFrame({
-            "tanggal": pd.to_datetime(res["time"]),
-            "temp_max": res["temperature_2m_max"],
-            "humidity_mean": res["relative_humidity_2m_mean"],
-            "rain_sum": res["precipitation_sum"],
-            "wind_max": res["wind_speed_10m_max"],
-        }).ffill().bfill()
+        recent_rain = list(g["rain_sum"].tail(30).values) + [weather_today["rain_sum"]]
+        cdd = 0
+        for r in reversed(recent_rain):
+            if r < 1.0:
+                cdd += 1
+            else:
+                break
+        row["cdd"] = cdd
+        prev_ffmc = g["ffmc_approx"].iloc[-1] if "ffmc_approx" in g.columns else 85.0
+        row["ffmc_approx"] = ffmc_approx(
+            weather_today["temp_max"], weather_today["humidity_mean"],
+            weather_today["rain_sum"], weather_today["wind_max"], prev_ffmc,
+        )
+        row["dryness_score"] = (row["ffmc_approx"] / 100.0) * (1 + np.log1p(cdd))
+        rows.append(row)
 
-    w_14d = get_forecast_weather(lat, lon)
-    
-    # Ambil 7 hari terakhir hotspot aktual dari akhir dataset sebagai inisialisasi lag
-    recent_hist = df_hist[df_hist["provinsi"] == pilih_prov].sort_values("tanggal").tail(7)
-    hotspot_buffer = list(recent_hist["hotspot_count"])
-    frp_default = float(recent_hist["frp_mean"].mean())
+    return pd.DataFrame(rows)
 
-    # Urutan 14 fitur persis seperti dataset_kalimantan_ready.csv
-    feature_cols = [
-        "hotspot_count", "frp_mean", "temp_max", "humidity_mean", "rain_sum", "wind_max",
-        "hotspot_lag_1", "hotspot_lag_2", "hotspot_lag_3", "hotspot_lag_7",
-        "hotspot_roll_mean_7", "rain_roll_sum_7", "month", "day_of_year"
-    ]
 
-    preds = []
-    # Prediksi rekursif untuk 7 hari ke depan (indeks 7 s.d. 13 pada w_14d)
-    for i in range(7):
-        idx = 7 + i
-        row_w = w_14d.iloc[idx]
-        
-        curr_hotspot = hotspot_buffer[-1]
-        lag1 = hotspot_buffer[-1]
-        lag2 = hotspot_buffer[-2]
-        lag3 = hotspot_buffer[-3]
-        lag7 = hotspot_buffer[-7]
-        roll_hs7 = np.mean(hotspot_buffer[-7:])
-        rain_roll7 = w_14d["rain_sum"].iloc[idx-6:idx+1].sum()
+# ---------------------------------------------------------------------------
+# LOAD MODEL
+# ---------------------------------------------------------------------------
 
-        row_feat = pd.DataFrame([{
-            "hotspot_count": curr_hotspot,
-            "frp_mean": frp_default if curr_hotspot > 0 else 0.0,
-            "temp_max": row_w["temp_max"],
-            "humidity_mean": row_w["humidity_mean"],
-            "rain_sum": row_w["rain_sum"],
-            "wind_max": row_w["wind_max"],
-            "hotspot_lag_1": lag1,
-            "hotspot_lag_2": lag2,
-            "hotspot_lag_3": lag3,
-            "hotspot_lag_7": lag7,
-            "hotspot_roll_mean_7": roll_hs7,
-            "rain_roll_sum_7": rain_roll7,
-            "month": row_w["tanggal"].month,
-            "day_of_year": row_w["tanggal"].dayofyear,
-        }])
+@st.cache_resource(show_spinner="Memuat model...")
+def load_models(xgb_clf_bytes, xgb_reg_bytes, lgb_bytes, cb_clf_bytes, cb_reg_bytes):
+    xgb_clf_path = tempfile_from_bytes(xgb_clf_bytes, ".json")
+    xgb_reg_path = tempfile_from_bytes(xgb_reg_bytes, ".json")
+    clf_x = XGBClassifier()
+    clf_x.load_model(xgb_clf_path)
+    reg_x = XGBRegressor()
+    reg_x.load_model(xgb_reg_path)
 
-        if is_model_ready:
-            y_pred = max(0, round(float(model.predict(row_feat[feature_cols])[0])))
-        else:
-            # Estimasi baseline sementara sebelum model di-upload
-            y_pred = max(0, int(round(0.6 * lag1 + 0.25 * roll_hs7 + max(0, (row_w["temp_max"] - 30) * 1.5) - row_w["rain_sum"] * 0.4)))
+    lgb_bundle = joblib.load(tempfile_from_bytes(lgb_bytes, ".pkl"))
 
-        hotspot_buffer.append(y_pred)
-        preds.append({
-            "Tanggal Prediksi": row_w["tanggal"].strftime("%Y-%m-%d"),
-            "Prediksi Hotspot (H+1)": y_pred,
-            "Suhu Max (°C)": round(row_w["temp_max"], 1),
-            "Kelembapan (%)": round(row_w["humidity_mean"], 1),
-            "Hujan Harian (mm)": round(row_w["rain_sum"], 1),
-            "Akumulasi Hujan 7H (mm)": round(rain_roll7, 1)
-        })
+    cb_clf_path = tempfile_from_bytes(cb_clf_bytes, ".cbm")
+    cb_reg_path = tempfile_from_bytes(cb_reg_bytes, ".cbm")
+    clf_c = CatBoostClassifier()
+    clf_c.load_model(cb_clf_path)
+    reg_c = CatBoostRegressor()
+    reg_c.load_model(cb_reg_path)
 
-    df_pred = pd.DataFrame(preds)
-    st.line_chart(df_pred.set_index("Tanggal Prediksi")["Prediksi Hotspot (H+1)"])
-    st.dataframe(df_pred, use_container_width=True, hide_index=True)
+    return {
+        "xgb_clf": clf_x, "xgb_reg": reg_x,
+        "lgb_clf": lgb_bundle["clf"], "lgb_reg": lgb_bundle["reg"],
+        "cb_clf": clf_c, "cb_reg": reg_c,
+    }
+
+
+def tempfile_from_bytes(data: bytes, suffix: str) -> str:
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(data)
+        return tmp.name
+
+
+def predict_hurdle(clf, reg, X):
+    p = clf.predict_proba(X)[:, 1]
+    mag = np.clip(reg.predict(X), 0, None)
+    return p * mag
+
+
+def run_prediction(models, X_today, prov_categories):
+    X = X_today.copy()
+    X["provinsi"] = X["provinsi"].astype(pd.CategoricalDtype(categories=prov_categories))
+    X = X[FEATURE_COLS_WITH_CAT]
+
+    pred_xgb = predict_hurdle(models["xgb_clf"], models["xgb_reg"], X)
+    pred_lgb = predict_hurdle(models["lgb_clf"], models["lgb_reg"], X)
+    pred_cb = predict_hurdle(models["cb_clf"], models["cb_reg"], X)
+    pred_ens = (pred_xgb + pred_lgb + pred_cb) / 3.0
+
+    out = X_today[["provinsi"]].copy()
+    out["pred_xgboost"] = pred_xgb
+    out["pred_lightgbm"] = pred_lgb
+    out["pred_catboost"] = pred_cb
+    out["pred_ensemble"] = pred_ens
+    return out
+
+
+# ---------------------------------------------------------------------------
+# UI
+# ---------------------------------------------------------------------------
+
+st.title("🔥 Dashboard Prediksi Hotspot Kalimantan (Hari Ini)")
+
+with st.sidebar:
+    st.header("1. Upload Model")
+    xgb_clf_file = st.file_uploader("XGBoost Classifier (.json)", type=["json"])
+    xgb_reg_file = st.file_uploader("XGBoost Regressor (.json)", type=["json"])
+    lgb_file = st.file_uploader("Model LightGBM (.pkl)", type=["pkl"])
+    cb_clf_file = st.file_uploader("CatBoost Classifier (.cbm)", type=["cbm"])
+    cb_reg_file = st.file_uploader("CatBoost Regressor (.cbm)", type=["cbm"])
+
+    st.header("2. Upload Data Histori")
+    st.caption("dataset_kalimantan_ready.csv (atau versi dengan fitur tambahan).")
+    history_file = st.file_uploader("Dataset histori (.csv)", type=["csv"])
+
+    run_button = st.button("🔮 Prediksi Hari Ini", type="primary", use_container_width=True)
+
+if not all([xgb_clf_file, xgb_reg_file, lgb_file, cb_clf_file, cb_reg_file, history_file]):
+    st.info("⬅️ Upload semua file model dan dataset histori di sidebar untuk mulai.")
+    st.stop()
+
+df_history = load_and_prepare_history(history_file)
+prov_categories = df_history["provinsi"].astype("category").cat.categories
+
+tab1, tab2 = st.tabs(["📊 Prediksi Hari Ini", "📈 Histori & Eksplorasi"])
+
+with tab1:
+    if run_button:
+        with st.spinner("Mengambil forecast cuaca, membaca oni.csv & menjalankan model..."):
+            try:
+                today = pd.Timestamp.now(tz="Asia/Jakarta").normalize().tz_localize(None)
+                oni_value, oni_period = get_latest_oni(ONI_FILE_PATH, today)
+
+                models = load_models(
+                    xgb_clf_file.getvalue(), xgb_reg_file.getvalue(),
+                    lgb_file.getvalue(),
+                    cb_clf_file.getvalue(), cb_reg_file.getvalue(),
+                )
+                X_today = build_today_features(df_history, oni_value)
+                if X_today.empty:
+                    st.error("Tidak ada data histori yang valid untuk membangun fitur hari ini.")
+                else:
+                    pred_df = run_prediction(models, X_today, prov_categories)
+                    st.success(
+                        f"Prediksi untuk {today.strftime('%d %B %Y')} | "
+                        f"ONI: **{oni_value:.2f}** (periode: {oni_period})"
+                    )
+
+                    col1, col2 = st.columns([2, 1])
+                    with col1:
+                        fig = px.bar(
+                            pred_df, x="provinsi", y="pred_ensemble",
+                            title="Prediksi Jumlah Hotspot Hari Ini (Ensemble)",
+                            labels={"pred_ensemble": "Prediksi Hotspot", "provinsi": "Provinsi"},
+                            color="pred_ensemble", color_continuous_scale="OrRd",
+                        )
+                        st.plotly_chart(fig, use_container_width=True)
+                    with col2:
+                        st.dataframe(
+                            pred_df.style.format({
+                                "pred_xgboost": "{:.2f}", "pred_lightgbm": "{:.2f}",
+                                "pred_catboost": "{:.2f}", "pred_ensemble": "{:.2f}",
+                            }),
+                            use_container_width=True, hide_index=True,
+                        )
+            except Exception as e:
+                st.error(f"Terjadi error saat prediksi: {e}")
+                st.exception(e)
+    else:
+        st.write("Klik tombol **Prediksi Hari Ini** di sidebar untuk menjalankan.")
+
+with tab2:
+    st.subheader("Eksplorasi Data Historis")
+    provinsi_pilihan = st.selectbox("Pilih provinsi", options=sorted(df_history["provinsi"].unique()))
+    g = df_history[df_history["provinsi"] == provinsi_pilihan].sort_values("tanggal")
+
+    fig2 = go.Figure()
+    fig2.add_trace(go.Scatter(x=g["tanggal"], y=g["hotspot_count"], name="Hotspot Harian", line=dict(color="firebrick")))
+    fig2.update_layout(title=f"Histori Hotspot — {provinsi_pilihan}", xaxis_title="Tanggal", yaxis_title="Jumlah Hotspot")
+    st.plotly_chart(fig2, use_container_width=True)
+
+    st.dataframe(g.tail(30), use_container_width=True)
