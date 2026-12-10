@@ -1,0 +1,71 @@
+{
+  "model_name": "xgboost",
+  "architecture": "two_stage_hurdle",
+  "fold": 4,
+  "train_years": [
+    2020,
+    2021,
+    2022,
+    2023,
+    2024
+  ],
+  "test_year": 2025,
+  "feature_cols": [
+    "provinsi",
+    "hotspot_count",
+    "frp_mean",
+    "temp_max",
+    "humidity_mean",
+    "rain_sum",
+    "wind_max",
+    "hotspot_lag_1",
+    "hotspot_lag_2",
+    "hotspot_lag_3",
+    "hotspot_lag_7",
+    "hotspot_roll_mean_7",
+    "rain_roll_sum_7",
+    "month",
+    "day_of_year"
+  ],
+  "categorical_cols": [
+    "provinsi"
+  ],
+  "provinsi_categories": [
+    "Kalimantan Barat",
+    "Kalimantan Selatan",
+    "Kalimantan Tengah",
+    "Kalimantan Timur",
+    "Kalimantan Utara"
+  ],
+  "platt_coef": 1.0588577594562154,
+  "platt_intercept": 0.06009815124417133,
+  "optimal_tau_f1": 0.31,
+  "optimal_tau_zero": 0.42000000000000004,
+  "reg_target_transform": "none",
+  "reg_smearing_factor": 1.0,
+  "best_clf_params": {
+    "colsample_bytree": 0.8,
+    "learning_rate": 0.02,
+    "max_depth": 4,
+    "reg_lambda": 1.0,
+    "subsample": 0.8
+  },
+  "best_reg_params": {
+    "objective": "reg:tweedie",
+    "tweedie_variance_power": 1.8,
+    "colsample_bytree": 0.8,
+    "learning_rate": 0.1,
+    "max_depth": 4,
+    "reg_lambda": 5.0,
+    "subsample": 0.8,
+    "target_transform": "none",
+    "smearing_factor": 1.0
+  },
+  "overall_metrics_2022_2025": {
+    "roc_auc": 0.774819391135854,
+    "f1": 0.5941573033707865,
+    "mae": 4.5531874333659825,
+    "rmse": 27.534909957502208,
+    "r2": 0.12054851153375767
+  }
+}
