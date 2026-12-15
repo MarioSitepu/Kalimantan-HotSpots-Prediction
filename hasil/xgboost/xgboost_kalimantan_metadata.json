@@ -1,0 +1,58 @@
+{
+  "model_family": "xgboost",
+  "model_type": "two_stage_hurdle",
+  "feature_columns": [
+    "provinsi",
+    "hotspot_count",
+    "frp_mean",
+    "temp_max",
+    "humidity_mean",
+    "rain_sum",
+    "wind_max",
+    "hotspot_lag_1",
+    "hotspot_lag_2",
+    "hotspot_lag_3",
+    "hotspot_lag_7",
+    "hotspot_roll_mean_7",
+    "rain_roll_sum_7",
+    "month",
+    "day_of_year"
+  ],
+  "categorical_features": [
+    "provinsi"
+  ],
+  "provinsi_categories": [
+    "Kalimantan Barat",
+    "Kalimantan Selatan",
+    "Kalimantan Tengah",
+    "Kalimantan Timur",
+    "Kalimantan Utara"
+  ],
+  "classifier_threshold": 0.357109,
+  "prediction_rule": "hard_gate: prob >= threshold -> clip(reg_pred, 0) else 0",
+  "training_summary": {
+    "train_period": "2020-01-09 to 2025-12-25",
+    "total_rows": 10890,
+    "positive_rows": 2988,
+    "final_clf_n_estimators": 439,
+    "final_reg_n_estimators": 124,
+    "best_clf_params": {
+      "learning_rate": 0.021684571421213047,
+      "max_depth": 4,
+      "reg_lambda": 2.1035179188330786,
+      "subsample": 0.7389896965422419,
+      "colsample_bytree": 0.7347995903973569,
+      "min_child_weight": 3,
+      "scale_pos_weight_mode": "sqrt"
+    },
+    "best_reg_params": {
+      "objective": "count:poisson",
+      "learning_rate": 0.09317574373921712,
+      "max_depth": 4,
+      "reg_lambda": 1.5493869203164765,
+      "subsample": 0.9057435913527743,
+      "colsample_bytree": 0.9708033367572576,
+      "min_child_weight": 5
+    }
+  }
+}
