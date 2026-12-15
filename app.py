@@ -849,7 +849,21 @@ with tab2:
         st.caption("Warna merepresentasikan prediksi jumlah hotspot (ensemble). Scroll untuk zoom, drag untuk geser, hover untuk detail.")
 
         plot_df = pred_df.copy()
-        plot_df["risk_label"] = plot_df["pred_ensemble"].apply(lambda v: risk_level(v)[0])
+        # Gunakan kategori risiko untuk pewarnaan peta, bukan skala kontinu.
+        # Dengan demikian nilai prediksi 0 selalu masuk kategori Rendah (hijau).
+        plot_df["pred_ensemble"] = pd.to_numeric(plot_df["pred_ensemble"], errors="coerce").fillna(0).clip(lower=0)
+        risk_order = ["Rendah", "Sedang", "Tinggi", "Ekstrem"]
+        risk_colors = {
+            "Rendah": "#22c55e",
+            "Sedang": "#eab308",
+            "Tinggi": "#f97316",
+            "Ekstrem": "#ef4444",
+        }
+        plot_df["risk_label"] = pd.Categorical(
+            plot_df["pred_ensemble"].apply(lambda v: risk_level(v)[0]),
+            categories=risk_order,
+            ordered=True,
+        )
 
         hover_models = {c: ":.2f" for c in model_cols}
         hover_models["pred_ensemble"] = ":.2f"
@@ -879,8 +893,9 @@ with tab2:
                 geojson=geojson_kalimantan,
                 locations="provinsi",
                 featureidkey=f"properties.{geojson_name_key}",
-                color="pred_ensemble",
-                color_continuous_scale="OrRd",
+                color="risk_label",
+                color_discrete_map=risk_colors,
+                category_orders={"risk_label": risk_order},
                 zoom=4.4,
                 center={"lat": -0.5, "lon": 113.5},
                 opacity=0.75,
@@ -891,7 +906,7 @@ with tab2:
             )
             fig_map.update_layout(
                 margin=dict(l=0, r=0, t=0, b=0),
-                coloraxis_colorbar=dict(title="Prediksi<br>Hotspot"),
+                showlegend=False,
             )
             st.plotly_chart(fig_map, use_container_width=True)
         else:
@@ -936,8 +951,9 @@ with tab2:
                 plot_df,
                 lat="lat", lon="lon",
                 size="bubble_size",
-                color="pred_ensemble",
-                color_continuous_scale="OrRd",
+                color="risk_label",
+                color_discrete_map=risk_colors,
+                category_orders={"risk_label": risk_order},
                 size_max=55,
                 zoom=4.4,
                 center={"lat": -0.5, "lon": 113.5},
@@ -948,7 +964,7 @@ with tab2:
             )
             fig_map.update_layout(
                 margin=dict(l=0, r=0, t=0, b=0),
-                coloraxis_colorbar=dict(title="Prediksi<br>Hotspot"),
+                showlegend=False,
             )
             st.plotly_chart(fig_map, use_container_width=True)
 
