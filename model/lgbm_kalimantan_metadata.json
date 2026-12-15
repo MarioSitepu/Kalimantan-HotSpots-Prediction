@@ -1,0 +1,33 @@
+{
+  "model_family": "lightgbm",
+  "model_type": "two_stage_hurdle",
+  "feature_columns": [
+    "provinsi",
+    "hotspot_count",
+    "frp_mean",
+    "temp_max",
+    "humidity_mean",
+    "rain_sum",
+    "wind_max",
+    "hotspot_lag_1",
+    "hotspot_lag_2",
+    "hotspot_lag_3",
+    "hotspot_lag_7",
+    "hotspot_roll_mean_7",
+    "rain_roll_sum_7",
+    "month",
+    "day_of_year"
+  ],
+  "categorical_features": [
+    "provinsi"
+  ],
+  "provinsi_categories": [
+    "Kalimantan Barat",
+    "Kalimantan Selatan",
+    "Kalimantan Tengah",
+    "Kalimantan Timur",
+    "Kalimantan Utara"
+  ],
+  "classifier_threshold": 0.2133,
+  "prediction_rule": "hard_gate: prob >= threshold -> clip(reg_pred, 0) else 0"
+}
