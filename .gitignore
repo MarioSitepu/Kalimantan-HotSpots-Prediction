@@ -1,1 +1,25 @@
 .venv
+
+# Cache Python / Jupyter / CatBoost
+__pycache__/
+.ipynb_checkpoints/
+catboost_info/
+
+# Output eksekusi notebook (evaluasi, prediksi, notebook *_executed_lokal)
+outputs/
+outputs_xgboost_hurdle/
+outputs_catboost_hurdle/
+prediksi_lightgbm_hurdle.csv
+
+# Format LightGBM tambahan (.txt); README hanya mencantumkan .pkl
+models/*.txt
+
+# Artefak lama di luar struktur README
+model_catboost_clf.cbm
+model_catboost_reg.cbm
+model_lightgbm_hurdle.pkl
+model_xgboost_clf.json
+model_xgboost_hurdle.pkl
+model_xgboost_reg.json
+tes.py
+eda_*.png

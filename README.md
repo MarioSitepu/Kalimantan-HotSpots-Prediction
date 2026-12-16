@@ -15,7 +15,7 @@ Kalimantan-HotSpots-Prediction/
 ├── requirements.txt                    # Daftar dependensi Python
 ├── data/
 │   └── fire_archive_M-C61_860751.csv   # Data mentah hotspot MODIS (NASA FIRMS)
-├── model/
+├── models/
 │   ├── catboost_kalimantan_classifier.cbm
 │   ├── catboost_kalimantan_regressor.cbm
 │   ├── catboost_kalimantan_metadata.json
