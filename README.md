@@ -24,8 +24,7 @@ Kalimantan-HotSpots-Prediction/
 │   ├── lgbm_kalimantan_metadata.json
 │   ├── xgboost_kalimantan_classifier.json
 │   ├── xgboost_kalimantan_regressor.json
-│   ├── xgboost_kalimantan_metadata.json
-│   └── xgboost_kalimantan_oof_test_predictions.csv
+│   └── xgboost_kalimantan_metadata.json
 └── notebook/
     ├── catboost_kalimantan_hurdle.ipynb
     ├── lightgbm_kalimantan_hurdle.ipynb
