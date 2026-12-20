@@ -8,3 +8,5 @@ joblib
 xgboost
 lightgbm
 catboost
+scikit-learn
+plotly
